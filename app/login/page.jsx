@@ -1,7 +1,7 @@
 'use client';
 import { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { Button, Field, Input, ErrorNote } from '@/components/ui';
 
 // Only same-origin paths: browsers resolve "/\evil.com" (and "//evil.com") to another host.
@@ -23,16 +23,30 @@ function LoginForm() {
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
+  const [waking, setWaking] = useState(false);
+
   const submit = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    try {
-      await api('/auth/login', { method: 'POST', body: { email, password } });
-      router.replace(safeNext(params.get('next')));
-    } catch (err) {
-      setError(err);
-      setLoading(false);
+    // A sleeping backend can take ~1 min to start; the proxy times out meanwhile, so retry a few times.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await api('/auth/login', { method: 'POST', body: { email, password } });
+        router.replace(safeNext(params.get('next')));
+        return;
+      } catch (err) {
+        const unreachable = !(err instanceof ApiError) || err.status >= 502;
+        if (unreachable && attempt < 4) {
+          setWaking(true);
+          await new Promise((r) => setTimeout(r, 5000));
+          continue;
+        }
+        setWaking(false);
+        setError(unreachable ? new Error('The server is not responding. Please try again in a minute.') : err);
+        setLoading(false);
+        return;
+      }
     }
   };
 
@@ -53,6 +67,11 @@ function LoginForm() {
           <Input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </Field>
         <ErrorNote error={error} />
+        {waking && loading && (
+          <p className="text-[12px] text-ink-3" role="status">
+            Server is starting up, this can take up to a minute…
+          </p>
+        )}
         <Button type="submit" variant="primary" className="w-full" loading={loading}>
           Sign in
         </Button>
